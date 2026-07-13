@@ -1,0 +1,16 @@
+<?php defined('BASEPATH') OR exit('No direct script access allowed');
+class Tasks extends CI_Controller {
+ public function __construct(){parent::__construct();$this->load->model('S3_model','storage');}
+ public function index(){try{$items=$this->Task_model->all();$error=null;}catch(Throwable $e){$items=[];$error='Database belum siap. Impor database/taskcloud.sql.';}$this->load->view('tasks/index',['items'=>$items,'error'=>$error]);}
+ public function upload(){
+  if($this->input->method()!=='post')show_404();$title=trim((string)$this->input->post('title',true));$course=trim((string)$this->input->post('course',true));
+  if($title===''||$course===''||empty($_FILES['task_file']['tmp_name']))return $this->back('danger','Judul, mata kuliah, dan file wajib diisi.');
+  $f=$_FILES['task_file'];$max=((int)(getenv('MAX_UPLOAD_MB')?:10))*1048576;$allowed=['application/pdf','application/zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','image/jpeg','image/png','text/plain'];$mime=(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
+  if($f['error']!==UPLOAD_ERR_OK||$f['size']>$max||!in_array($mime,$allowed,true))return $this->back('danger','Format atau ukuran file tidak diizinkan.');
+  $key=null;try{$key=$this->storage->upload($f['tmp_name'],$f['name'],$mime);$deadline=$this->input->post('deadline',true);$this->Task_model->create(['title'=>mb_substr($title,0,150),'course'=>mb_substr($course,0,100),'description'=>trim((string)$this->input->post('description',true)),'deadline'=>$deadline?str_replace('T',' ',$deadline).':00':null,'original_name'=>basename($f['name']),'s3_key'=>$key,'mime_type'=>$mime,'file_size'=>$f['size']]);return $this->back('success','Tugas berhasil disimpan ke MinIO.');}catch(Throwable $e){if($key){try{$this->storage->remove($key);}catch(Throwable $ignored){}}log_message('error',$e->getMessage());return $this->back('danger','Penyimpanan gagal. Pastikan Docker MinIO berjalan.');}
+ }
+ public function download(){$task=$this->Task_model->find($this->input->get('id'));if(!$task)show_404();try{$object=$this->storage->download($task['s3_key']);$this->load->helper('download');force_download($task['original_name'],(string)$object['Body']);}catch(Throwable $e){return $this->back('danger','Berkas tidak ditemukan di MinIO.');}}
+ public function status(){if($this->input->method()!=='post')show_404();$status=(string)$this->input->post('status',true);if(!in_array($status,['belum','proses','selesai'],true))return $this->back('danger','Status tidak valid.');$this->Task_model->set_status($this->input->post('id'),$status);return $this->back('success','Status diperbarui.');}
+ public function delete(){if($this->input->method()!=='post')show_404();$task=$this->Task_model->find($this->input->post('id'));if(!$task)show_404();try{$this->storage->remove($task['s3_key']);$this->Task_model->remove($task['id']);return $this->back('success','Tugas dan objek MinIO berhasil dihapus.');}catch(Throwable $e){return $this->back('danger','Penghapusan gagal.');}}
+ private function back($type,$message){$this->session->set_flashdata($type,$message);redirect('tasks');}
+}
